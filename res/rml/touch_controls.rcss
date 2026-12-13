@@ -312,7 +312,6 @@ touch-stick {
     width: 140dp;
     height: 140dp;
     border-radius: 70dp;
-    border-radius: 50%;
     background-color: var(--color-stick-background);
     border-width: 1dp;
     border-color: rgba(var(--color-white-rgb), 20%);
@@ -349,7 +348,7 @@ stick-ring {
     top: 14%;
     width: 72%;
     height: 72%;
-    border-radius: 50%;
+    border-radius: 50dp;
     border-width: 1dp;
     border-color: rgba(var(--color-white-rgb), 18%);
 }
@@ -360,7 +359,7 @@ stick-knob {
     top: 31%;
     width: 38%;
     height: 38%;
-    border-radius: 50%;
+    border-radius: 26dp;
     background-color: var(--color-stick-knob);
     border-width: 1dp;
     border-color: rgba(var(--color-white-rgb), 45%);
