@@ -17,7 +17,7 @@ env:
 jobs:
   build-android:
     name: Build Android arm64-v8a
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 120
 
     steps:
@@ -72,7 +72,8 @@ jobs:
 
       - name: Configure CMake
         run: |
-          ARGS=()
+          # ubuntu-latest ya trae GCC 15; CMake intenta escanear su std.cc con el clang del NDK y falla.
+          ARGS=("-DCMAKE_CXX_SCAN_FOR_MODULES=OFF")
           if [ "${{ inputs.optimize_o3 }}" = "true" ]; then
             ARGS+=("-DCMAKE_C_FLAGS_RELWITHDEBINFO=-O3 -DNDEBUG -g0")
             ARGS+=("-DCMAKE_CXX_FLAGS_RELWITHDEBINFO=-O3 -DNDEBUG -g0")
