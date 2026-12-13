@@ -80,8 +80,13 @@ jobs:
       - name: Setup sccache
         uses: mozilla-actions/sccache-action@v0.0.10
 
+      # Desactiva los módulos de C++ ("import std"): CMake intentaba compilar el módulo
+      # std con las cabeceras de GCC del runner y fallaba al construir los mods.
       - name: Configurar CMake
-        run: cmake --preset x-android-ci-arm64
+        run: |
+          cmake --preset x-android-ci-arm64 \
+            -DCMAKE_CXX_SCAN_FOR_MODULES=OFF \
+            -DCMAKE_CXX_MODULE_STD=OFF
 
       - name: Compilar librería nativa
         run: cmake --build --preset x-android-ci-arm64 --target dusklight
