@@ -309,14 +309,15 @@ action-bar.docked-right {
 touch-stick {
     display: block;
     position: absolute;
-    width: 124dp;
-    height: 124dp;
-    border-radius: 62dp;
+    width: 140dp;
+    height: 140dp;
+    border-radius: 70dp;
+    border-radius: 50%;
     background-color: var(--color-stick-background);
     border-width: 1dp;
     border-color: rgba(var(--color-white-rgb), 20%);
-    opacity: 0;
-    pointer-events: none;
+    opacity: 0.85;
+    transform-origin: center;
     transition: opacity 0.18s linear-in-out;
 }
 
@@ -324,23 +325,48 @@ touch-stick.active {
     opacity: 1;
 }
 
+touch-stick:hidden {
+    opacity: 0;
+    pointer-events: none;
+}
+
+touch-stick.stick-right {
+    border-color: rgba(171, 205, 255, 30%);
+}
+
+.menu-button {
+    border-radius: 23dp;
+    opacity: 0.55;
+}
+
+.menu-button.pressed {
+    opacity: 1;
+}
+
 stick-ring {
     position: absolute;
-    left: 18dp;
-    top: 18dp;
-    width: 88dp;
-    height: 88dp;
-    border-radius: 44dp;
+    left: 14%;
+    top: 14%;
+    width: 72%;
+    height: 72%;
+    border-radius: 50%;
     border-width: 1dp;
     border-color: rgba(var(--color-white-rgb), 18%);
 }
 
 stick-knob {
     position: absolute;
-    width: 48dp;
-    height: 48dp;
-    border-radius: 24dp;
+    left: 31%;
+    top: 31%;
+    width: 38%;
+    height: 38%;
+    border-radius: 50%;
     background-color: var(--color-stick-knob);
     border-width: 1dp;
     border-color: rgba(var(--color-white-rgb), 45%);
+}
+
+touch-stick stick-ring,
+touch-stick stick-knob {
+    pointer-events: none;
 }
