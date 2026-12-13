@@ -34,6 +34,7 @@
 #include "m_Do/m_Do_machine.h"
 #include "m_Do/m_Do_printf.h"
 #include "m_Do/m_Do_ext2.h"
+#include <SDL3/SDL_hints.h>
 #include <cstring>
 
 #include "dusk/app_info.hpp"
@@ -204,9 +205,7 @@ void main01(void) {
     }
 
     // Loader Init
-#if !TARGET_PC
     mDoDvdThd_callback_c::create((mDoDvdThd_callback_func)LOAD_COPYDATE, NULL);
-#endif
 
     OSReport("Calling fapGm_Create()...\n");
     fapGm_Create();
@@ -701,6 +700,11 @@ int game_main(int argc, char* argv[]) {
             config.windowHeight = defaultWindowHeight * 2;
         }
 
+#if TARGET_ANDROID
+        // Deliver the Android Back button to the game as SDLK_AC_BACK (opens the Dusklight
+        // menu) instead of letting Android close the activity.
+        SDL_SetHint("SDL_ANDROID_TRAP_BACK_BUTTON", "1");
+#endif
         config.desiredBackend = ResolveDesiredBackend(parsed_arg_options);
         config.logCallback = borealis::log::aurora_callback();
         config.logLevel = borealis::log::to_aurora_level(startupLogLevel);
