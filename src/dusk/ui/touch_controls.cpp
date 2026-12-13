@@ -24,6 +24,8 @@
 #include "f_op/f_op_overlap_mng.h"
 #include "icon_provider.hpp"
 #include "input.hpp"
+
+#include <cstdio>
 #include "m_Do/m_Do_graphic.h"
 #include "ui.hpp"
 
@@ -729,6 +731,8 @@ void TouchControls::clear_motion_touch_input() noexcept {
             knob->SetProperty(Rml::PropertyId::Top, Rml::Property(31.f, Rml::Unit::PERCENT));
         }
     }
+    mKnobApplied[0] = {0.f, 0.f};
+    mKnobApplied[1] = {0.f, 0.f};
     if (mMenuButtonTouchActive) {
         mMenuButtonTouchActive = false;
         if (mMenuButton != nullptr) {
@@ -935,6 +939,27 @@ void TouchControls::sync_control_layouts() noexcept {
         state->visualRect = layout.visual;
         state->layoutScale = layout.scale;
         apply_control_box_if_changed(element, state->appliedBox, layout.box);
+        if (info.layoutId == "stickLeft" || info.layoutId == "stickRight") {
+            // RmlUi no soporta border-radius en %, así que los círculos se calculan en dp.
+            const bool left = info.layoutId == "stickLeft";
+            const float size = std::min(layout.box.w, layout.box.h);
+            float& applied = mStickSizeApplied[left ? 0 : 1];
+            if (size > 0.f && std::abs(applied - size) > 0.01f) {
+                applied = size;
+                const auto radius = [](float dp) {
+                    char buffer[32];
+                    std::snprintf(buffer, sizeof(buffer), "%.2fdp", dp);
+                    return Rml::String(buffer);
+                };
+                element->SetProperty("border-radius", radius(size * 0.5f));
+                if (auto* ring = element->GetChild(0)) {
+                    ring->SetProperty("border-radius", radius(size * 0.36f));
+                }
+                if (auto* knob = left ? mStickLeftKnob : mStickRightKnob) {
+                    knob->SetProperty("border-radius", radius(size * 0.19f));
+                }
+            }
+        }
         apply_control_dock_classes(element, touch_control_dock_anchor(layout.visual, docSize));
         apply_control_transform_if_changed(element, state->appliedTransform, state->layoutScale);
     }
@@ -1314,8 +1339,8 @@ void TouchControls::sync_sticks() noexcept {
         mCameraTouch.start = rightGeometry.center;
     }
 
-    const auto updateStick = [](Rml::Element* stick, Rml::Element* knob, const StickTouch& touch,
-                                 const StickGeometry& geometry) {
+    const auto updateStick = [this](int side, Rml::Element* stick, Rml::Element* knob,
+                                     const StickTouch& touch, const StickGeometry& geometry) {
         float nx = 0.f;
         float ny = 0.f;
         if (touch.active && geometry.valid) {
@@ -1326,15 +1351,20 @@ void TouchControls::sync_sticks() noexcept {
         if (stick != nullptr) {
             stick->SetClass("active", touch.active);
         }
-        if (knob != nullptr) {
+        // Evita reescribir propiedades (y forzar un re-layout) en cada frame si el knob no se movió.
+        auto& applied = mKnobApplied[side];
+        if (knob != nullptr &&
+            (std::abs(applied.x - nx) > 0.004f || std::abs(applied.y - ny) > 0.004f))
+        {
+            applied = {nx, ny};
             knob->SetProperty(Rml::PropertyId::Left,
                 Rml::Property(31.f + 31.f * nx, Rml::Unit::PERCENT));
             knob->SetProperty(Rml::PropertyId::Top,
                 Rml::Property(31.f + 31.f * ny, Rml::Unit::PERCENT));
         }
     };
-    updateStick(mStickLeft, mStickLeftKnob, mMoveTouch, leftGeometry);
-    updateStick(mStickRight, mStickRightKnob, mCameraTouch, rightGeometry);
+    updateStick(0, mStickLeft, mStickLeftKnob, mMoveTouch, leftGeometry);
+    updateStick(1, mStickRight, mStickRightKnob, mCameraTouch, rightGeometry);
 
     // Right stick = free camera. Deflection turns into a continuous camera rotation speed.
     if (mCameraTouch.active && rightGeometry.valid && !dCamera_c::isAimActive()) {

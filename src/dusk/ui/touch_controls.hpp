@@ -138,6 +138,8 @@ private:
     SDL_FingerID mMenuButtonTouch = 0;
     bool mMenuButtonTouchActive = false;
     clock::time_point mLastCameraStickTick{};
+    float mStickSizeApplied[2] = {0.f, 0.f};
+    Rml::Vector2f mKnobApplied[2] = {{-1000.f, -1000.f}, {-1000.f, -1000.f}};
     Insets mSafeInsets;
     u16 mButtonMask = 0;
     bool mLPressed = false;
