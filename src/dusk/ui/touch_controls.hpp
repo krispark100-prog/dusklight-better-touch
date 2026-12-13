@@ -66,6 +66,15 @@ private:
         Tap,
         Hold,
     };
+    struct StickGeometry {
+        Rml::Vector2f center;
+        float travel = 0.f;
+        bool valid = false;
+    };
+    enum class StickSide {
+        Left,
+        Right,
+    };
 
     void set_control_pressed(Control control, bool pressed);
     void release_control(Control control) noexcept;
@@ -92,13 +101,20 @@ private:
     void handle_mouse_move(Rml::Event& event) noexcept;
     void handle_mouse_down(Rml::Event& event) noexcept;
     void handle_mouse_up(Rml::Event& event) noexcept;
+    StickGeometry stick_geometry(const LayoutState& layout) const noexcept;
+    void sync_sticks() noexcept;
+    void start_stick_touch(StickSide side, Rml::Event& event) noexcept;
+    bool release_menu_button_touch(SDL_FingerID id, bool cancelled) noexcept;
     void sync_control_long_presses() noexcept;
     bool release_control_touch(SDL_FingerID id, bool cancelled) noexcept;
     bool handle_menu_event(Rml::Event& event, menu_pointer::Phase phase) noexcept;
 
     Rml::Element* mRoot = nullptr;
-    Rml::Element* mControlStick = nullptr;
-    Rml::Element* mControlKnob = nullptr;
+    Rml::Element* mStickLeft = nullptr;
+    Rml::Element* mStickLeftKnob = nullptr;
+    Rml::Element* mStickRight = nullptr;
+    Rml::Element* mStickRightKnob = nullptr;
+    Rml::Element* mMenuButton = nullptr;
     Rml::Element* mActionBar = nullptr;
     std::array<ControlElements, static_cast<size_t>(Control::COUNT)> mControlElements{};
     std::string mButtonBIconSource;
@@ -116,6 +132,12 @@ private:
     std::array<bool, static_cast<size_t>(Control::COUNT)> mControlVisualPressed{};
     std::bitset<static_cast<size_t>(ActionBinds::COUNT)> mQueuedActions;
     LayoutState mActionBarLayout;
+    LayoutState mMenuButtonLayout;
+    LayoutState mStickLeftLayout;
+    LayoutState mStickRightLayout;
+    SDL_FingerID mMenuButtonTouch = 0;
+    bool mMenuButtonTouchActive = false;
+    clock::time_point mLastCameraStickTick{};
     Insets mSafeInsets;
     u16 mButtonMask = 0;
     bool mLPressed = false;

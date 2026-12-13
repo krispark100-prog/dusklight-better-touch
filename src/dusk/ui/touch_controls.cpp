@@ -23,6 +23,7 @@
 #include "dusk/touch_camera.h"
 #include "f_op/f_op_overlap_mng.h"
 #include "icon_provider.hpp"
+#include "input.hpp"
 #include "m_Do/m_Do_graphic.h"
 #include "ui.hpp"
 
@@ -30,12 +31,13 @@ namespace dusk::ui {
 namespace {
 
 constexpr u32 kPort = PAD_CHAN0;
-constexpr float kStickRadiusDp = 62.f;
-constexpr float kStickKnobRadiusDp = 24.f;
-constexpr float kAnalogZoneTopDp = 92.f;
-constexpr float kAnalogZoneBottomDp = 30.f;
-constexpr float kLeftZoneWidth = 0.46f;
-constexpr float kRightZoneStart = 0.52f;
+// Fixed sticks: the knob travels this fraction of the stick size from its center
+// (stick radius 0.5 minus knob radius 0.19).
+constexpr float kStickTravelRatio = 0.31f;
+// Camera speed at full right-stick deflection, in the same "dp of finger drag" units the
+// old touch camera used, so the touch camera sensitivity settings still apply.
+constexpr float kCameraStickDpPerSecond = 480.f;
+constexpr float kMaxCameraStickDt = 0.05f;
 constexpr u8 kTriggerAnalog = 180;
 constexpr auto kLDoubleTapWindow = std::chrono::milliseconds(300);
 constexpr auto kHoldActionDuration = std::chrono::milliseconds(450);
@@ -137,10 +139,6 @@ Rml::String touch_controls_document_source() {
     <link type="text/rcss" href="res/rml/touch_controls.rcss" />
 </head>
 <body id="root">
-    <touch-stick id="control-stick">
-        <stick-ring />
-        <stick-knob id="control-knob" />
-    </touch-stick>
 )RML"} + Rml::String{fragment.data(), fragment.size()} +
            Rml::String{R"RML(
 </body>
@@ -377,8 +375,12 @@ void sync_virtual_input() noexcept {
 TouchControls::TouchControls()
     : Document(touch_controls_document_source(), true, DocumentScope::TouchControls),
       mRoot(mDocument != nullptr ? mDocument->GetElementById("root") : nullptr),
-      mControlStick(mDocument != nullptr ? mDocument->GetElementById("control-stick") : nullptr),
-      mControlKnob(mDocument != nullptr ? mDocument->GetElementById("control-knob") : nullptr),
+      mStickLeft(mDocument != nullptr ? mDocument->GetElementById("stick-left") : nullptr),
+      mStickLeftKnob(mDocument != nullptr ? mDocument->GetElementById("stick-left-knob") : nullptr),
+      mStickRight(mDocument != nullptr ? mDocument->GetElementById("stick-right") : nullptr),
+      mStickRightKnob(
+          mDocument != nullptr ? mDocument->GetElementById("stick-right-knob") : nullptr),
+      mMenuButton(mDocument != nullptr ? mDocument->GetElementById("menu-button") : nullptr),
       mActionBar(mDocument != nullptr ? mDocument->GetElementById("action-bar") : nullptr) {
     sTouchControls = this;
     if (mDocument != nullptr) {
@@ -432,6 +434,32 @@ TouchControls::TouchControls()
     for (size_t i = 0; i < kControls.size(); ++i) {
         listenControl(static_cast<Control>(i));
     }
+
+    listen(mStickLeft, aurora::rmlui::TouchStartEvent,
+        [this](Rml::Event& event) { start_stick_touch(StickSide::Left, event); });
+    listen(mStickRight, aurora::rmlui::TouchStartEvent,
+        [this](Rml::Event& event) { start_stick_touch(StickSide::Right, event); });
+    listen(mMenuButton, aurora::rmlui::TouchStartEvent, [this](Rml::Event& event) {
+        if (!visible() || mWasSuppressed || !getSettings().game.enableTouchControls ||
+            mMenuButtonTouchActive)
+        {
+            return;
+        }
+        mMenuButtonTouch = touch_event_id(event);
+        mMenuButtonTouchActive = true;
+        mMenuButton->SetClass("pressed", true);
+        event.StopPropagation();
+    });
+    listen(mMenuButton, aurora::rmlui::TouchEndEvent, [this](Rml::Event& event) {
+        if (release_menu_button_touch(touch_event_id(event), false)) {
+            event.StopPropagation();
+        }
+    });
+    listen(mMenuButton, aurora::rmlui::TouchCancelEvent, [this](Rml::Event& event) {
+        if (release_menu_button_touch(touch_event_id(event), true)) {
+            event.StopPropagation();
+        }
+    });
 
     listen(mRoot, aurora::rmlui::TouchStartEvent,
         [this](Rml::Event& event) { handle_touch_down(event); });
@@ -688,8 +716,24 @@ void TouchControls::clear_motion_touch_input() noexcept {
     mMoveTouch = {};
     mCameraTouch = {};
     touch_camera::clear();
-    if (mControlStick != nullptr) {
-        mControlStick->SetClass("active", false);
+    mLastCameraStickTick = {};
+    if (mStickLeft != nullptr) {
+        mStickLeft->SetClass("active", false);
+    }
+    if (mStickRight != nullptr) {
+        mStickRight->SetClass("active", false);
+    }
+    for (auto* knob : {mStickLeftKnob, mStickRightKnob}) {
+        if (knob != nullptr) {
+            knob->SetProperty(Rml::PropertyId::Left, Rml::Property(31.f, Rml::Unit::PERCENT));
+            knob->SetProperty(Rml::PropertyId::Top, Rml::Property(31.f, Rml::Unit::PERCENT));
+        }
+    }
+    if (mMenuButtonTouchActive) {
+        mMenuButtonTouchActive = false;
+        if (mMenuButton != nullptr) {
+            mMenuButton->SetClass("pressed", false);
+        }
     }
 }
 
@@ -736,34 +780,7 @@ void TouchControls::sync_touch_state() noexcept {
     }
 
     sync_l_lock_state();
-    const bool aimActive = dCamera_c::isAimActive();
-    if (aimActive && !hawkeye_active() && mMoveTouch.active) {
-        if (!mCameraTouch.active) {
-            mCameraTouch = mMoveTouch;
-            mCameraTouch.start = mMoveTouch.current;
-        }
-        mMoveTouch = {};
-    }
-
-    const float stickRadius = kStickRadiusDp * touch_dp_scale();
-    if (mControlStick != nullptr) {
-        if (mMoveTouch.active && stickRadius > 0.f) {
-            const auto delta =
-                clamped_stick_delta(mMoveTouch.start, mMoveTouch.current, stickRadius);
-            const float knobRadius = kStickKnobRadiusDp * touch_dp_scale();
-            mControlStick->SetClass("active", true);
-            mControlStick->SetProperty(Rml::PropertyId::Left,
-                Rml::Property(mMoveTouch.start.x - stickRadius, Rml::Unit::PX));
-            mControlStick->SetProperty(Rml::PropertyId::Top,
-                Rml::Property(mMoveTouch.start.y - stickRadius, Rml::Unit::PX));
-            mControlKnob->SetProperty(Rml::PropertyId::Left,
-                Rml::Property(stickRadius + delta.x - knobRadius, Rml::Unit::PX));
-            mControlKnob->SetProperty(Rml::PropertyId::Top,
-                Rml::Property(stickRadius + delta.y - knobRadius, Rml::Unit::PX));
-        } else {
-            mControlStick->SetClass("active", false);
-        }
-    }
+    sync_sticks();
 
     sync_visual_state();
 }
@@ -787,11 +804,11 @@ void TouchControls::sync_virtual_input() noexcept {
         status.triggerRight = kTriggerAnalog;
     }
 
-    const float stickRadius = kStickRadiusDp * touch_dp_scale();
-    if (mMoveTouch.active && stickRadius > 0.f) {
-        const auto delta = clamped_stick_delta(mMoveTouch.start, mMoveTouch.current, stickRadius);
-        const float stickX = stick_value(delta.x / stickRadius);
-        const float stickY = stick_value(-delta.y / stickRadius);
+    const auto leftGeometry = stick_geometry(mStickLeftLayout);
+    if (mMoveTouch.active && leftGeometry.valid) {
+        const auto delta = clamped_stick_delta(mMoveTouch.start, mMoveTouch.current, leftGeometry.travel);
+        const float stickX = stick_value(delta.x / leftGeometry.travel);
+        const float stickY = stick_value(-delta.y / leftGeometry.travel);
         switch (stick_output_mode()) {
         case StickOutput::CStick:
             status.substickX = stickX;
@@ -803,6 +820,16 @@ void TouchControls::sync_virtual_input() noexcept {
             status.stickY = stickY;
             break;
         }
+    }
+
+    // While aiming (bow, slingshot, hawkeye...) the right stick drives the C-stick directly.
+    // Outside of aiming it rotates the free camera (see sync_sticks).
+    const auto rightGeometry = stick_geometry(mStickRightLayout);
+    if (mCameraTouch.active && rightGeometry.valid && dCamera_c::isAimActive()) {
+        const auto delta =
+            clamped_stick_delta(mCameraTouch.start, mCameraTouch.current, rightGeometry.travel);
+        status.substickX = stick_value(delta.x / rightGeometry.travel);
+        status.substickY = stick_value(-delta.y / rightGeometry.travel);
     }
 
     mWantsVirtualPad = status.button != 0 || status.stickX != 0 || status.stickY != 0 ||
@@ -886,18 +913,41 @@ void TouchControls::sync_control_layouts() noexcept {
             continue;
         }
 
-        mActionBarLayout.visualRect = layout.visual;
-        mActionBarLayout.layoutScale = layout.scale;
-        apply_control_box_if_changed(mActionBar, mActionBarLayout.appliedBox, layout.box);
-        apply_control_dock_classes(mActionBar, touch_control_dock_anchor(layout.visual, docSize));
-        apply_control_transform_if_changed(
-            mActionBar, mActionBarLayout.appliedTransform, mActionBarLayout.layoutScale);
+        LayoutState* state = nullptr;
+        Rml::Element* element = nullptr;
+        if (info.layoutId == "actionBar") {
+            state = &mActionBarLayout;
+            element = mActionBar;
+        } else if (info.layoutId == "menuButton") {
+            state = &mMenuButtonLayout;
+            element = mMenuButton;
+        } else if (info.layoutId == "stickLeft") {
+            state = &mStickLeftLayout;
+            element = mStickLeft;
+        } else if (info.layoutId == "stickRight") {
+            state = &mStickRightLayout;
+            element = mStickRight;
+        }
+        if (state == nullptr || element == nullptr) {
+            continue;
+        }
+
+        state->visualRect = layout.visual;
+        state->layoutScale = layout.scale;
+        apply_control_box_if_changed(element, state->appliedBox, layout.box);
+        apply_control_dock_classes(element, touch_control_dock_anchor(layout.visual, docSize));
+        apply_control_transform_if_changed(element, state->appliedTransform, state->layoutScale);
     }
 }
 
 void TouchControls::sync_visual_state() noexcept {
     if (mWasSuppressed || !getSettings().game.enableTouchControls) {
         clear_motion_touch_input();
+        for (auto* element : {mStickLeft, mStickRight, mMenuButton}) {
+            if (element != nullptr) {
+                element->SetPseudoClass("hidden", true);
+            }
+        }
         for (const auto control : {Control::L, Control::R}) {
             const auto& elements = mControlElements[static_cast<size_t>(control)];
             if (elements.root != nullptr) {
@@ -909,6 +959,19 @@ void TouchControls::sync_visual_state() noexcept {
     }
 
     const bool hideGameplayControls = game_controls_suppressed();
+    // The menu button stays available at all times so settings can always be reached.
+    if (mMenuButton != nullptr) {
+        mMenuButton->SetPseudoClass("hidden", false);
+    }
+    for (auto* stick : {mStickLeft, mStickRight}) {
+        if (stick != nullptr) {
+            stick->SetPseudoClass("hidden", hideGameplayControls);
+        }
+    }
+    if (hideGameplayControls) {
+        mMoveTouch = {};
+        mCameraTouch = {};
+    }
     const auto& lTrigger = mControlElements[static_cast<size_t>(Control::L)];
     const auto& rTrigger = mControlElements[static_cast<size_t>(Control::R)];
     const bool lHidden = hideGameplayControls && !control_override_active(Control::L);
@@ -1180,6 +1243,120 @@ void TouchControls::sync_control_long_presses() noexcept {
     }
 }
 
+TouchControls::StickGeometry TouchControls::stick_geometry(const LayoutState& layout) const noexcept {
+    StickGeometry geometry;
+    if (!layout.visualRect) {
+        return geometry;
+    }
+    const float scale = touch_dp_scale();
+    const auto& rect = *layout.visualRect;
+    const float size = std::min(rect.w, rect.h) * scale;
+    if (size <= 0.f) {
+        return geometry;
+    }
+    geometry.center = {(rect.l + rect.w * 0.5f) * scale, (rect.t + rect.h * 0.5f) * scale};
+    geometry.travel = size * kStickTravelRatio;
+    geometry.valid = geometry.travel > 0.f;
+    return geometry;
+}
+
+void TouchControls::start_stick_touch(StickSide side, Rml::Event& event) noexcept {
+    if (!visible() || mWasSuppressed || !getSettings().game.enableTouchControls ||
+        menu_pointer::active() || game_controls_suppressed())
+    {
+        return;
+    }
+
+    auto& touch = side == StickSide::Left ? mMoveTouch : mCameraTouch;
+    if (touch.active) {
+        return;
+    }
+    const auto geometry =
+        stick_geometry(side == StickSide::Left ? mStickLeftLayout : mStickRightLayout);
+    if (!geometry.valid) {
+        return;
+    }
+
+    // The stick is fixed: touching anywhere on it immediately deflects it toward that point,
+    // no need to start from the center and drag.
+    touch = {
+        .id = touch_event_id(event),
+        .start = geometry.center,
+        .current = touch_event_position(event),
+        .active = true,
+    };
+    event.StopPropagation();
+}
+
+bool TouchControls::release_menu_button_touch(SDL_FingerID id, bool cancelled) noexcept {
+    if (!mMenuButtonTouchActive || mMenuButtonTouch != id) {
+        return false;
+    }
+    mMenuButtonTouchActive = false;
+    if (mMenuButton != nullptr) {
+        mMenuButton->SetClass("pressed", false);
+    }
+    if (!cancelled) {
+        input::open_menu();
+    }
+    return true;
+}
+
+void TouchControls::sync_sticks() noexcept {
+    const auto leftGeometry = stick_geometry(mStickLeftLayout);
+    const auto rightGeometry = stick_geometry(mStickRightLayout);
+
+    // Keep the stick centers up to date in case the layout changed while touching.
+    if (mMoveTouch.active && leftGeometry.valid) {
+        mMoveTouch.start = leftGeometry.center;
+    }
+    if (mCameraTouch.active && rightGeometry.valid) {
+        mCameraTouch.start = rightGeometry.center;
+    }
+
+    const auto updateStick = [](Rml::Element* stick, Rml::Element* knob, const StickTouch& touch,
+                                 const StickGeometry& geometry) {
+        float nx = 0.f;
+        float ny = 0.f;
+        if (touch.active && geometry.valid) {
+            const auto delta = clamped_stick_delta(touch.start, touch.current, geometry.travel);
+            nx = delta.x / geometry.travel;
+            ny = delta.y / geometry.travel;
+        }
+        if (stick != nullptr) {
+            stick->SetClass("active", touch.active);
+        }
+        if (knob != nullptr) {
+            knob->SetProperty(Rml::PropertyId::Left,
+                Rml::Property(31.f + 31.f * nx, Rml::Unit::PERCENT));
+            knob->SetProperty(Rml::PropertyId::Top,
+                Rml::Property(31.f + 31.f * ny, Rml::Unit::PERCENT));
+        }
+    };
+    updateStick(mStickLeft, mStickLeftKnob, mMoveTouch, leftGeometry);
+    updateStick(mStickRight, mStickRightKnob, mCameraTouch, rightGeometry);
+
+    // Right stick = free camera. Deflection turns into a continuous camera rotation speed.
+    if (mCameraTouch.active && rightGeometry.valid && !dCamera_c::isAimActive()) {
+        const auto now = clock::now();
+        float dt = 0.f;
+        if (mLastCameraStickTick != clock::time_point{}) {
+            dt = std::chrono::duration<float>(now - mLastCameraStickTick).count();
+        }
+        mLastCameraStickTick = now;
+        dt = std::clamp(dt, 0.f, kMaxCameraStickDt);
+
+        const auto delta = clamped_stick_delta(
+            mCameraTouch.start, mCameraTouch.current, rightGeometry.travel);
+        const float nx = delta.x / rightGeometry.travel;
+        const float ny = delta.y / rightGeometry.travel;
+        touch_camera::add_delta(
+            nx * kCameraStickDpPerSecond * dt, ny * kCameraStickDpPerSecond * dt);
+    } else {
+        mLastCameraStickTick = {};
+    }
+}
+
 bool TouchControls::handle_menu_event(Rml::Event& event, menu_pointer::Phase phase) noexcept {
     if (!menu_pointer::active() || event.GetTargetElement() != mRoot) {
         return false;
@@ -1245,63 +1422,8 @@ void TouchControls::handle_touch_down(Rml::Event& event) noexcept {
         return;
     }
 
-    const auto position = touch_event_position(event);
-    auto* context = aurora::rmlui::get_context();
-    if (context == nullptr) {
-        return;
-    }
-
-    const auto id = touch_event_id(event);
-    const auto dimensions = context->GetDimensions();
-    const float top = mSafeInsets.top + kAnalogZoneTopDp * touch_dp_scale();
-    const float bottom = static_cast<float>(dimensions.y) - mSafeInsets.bottom -
-                         kAnalogZoneBottomDp * touch_dp_scale();
-    const auto width = static_cast<float>(dimensions.x);
-    const bool inAnalogZone = position.y >= top && position.y <= bottom;
-    const bool inLeftZone = position.x < width * kLeftZoneWidth;
-    if (dCamera_c::isAimActive()) {
-        if (hawkeye_active() && inAnalogZone && inLeftZone) {
-            if (!mMoveTouch.active) {
-                mMoveTouch = {
-                    .id = id,
-                    .start = position,
-                    .current = position,
-                    .active = true,
-                };
-            }
-            return;
-        }
-
-        if (!mCameraTouch.active) {
-            mCameraTouch = {
-                .id = id,
-                .start = position,
-                .current = position,
-                .active = true,
-            };
-        }
-        return;
-    }
-
-    if (!inAnalogZone) {
-        return;
-    }
-
-    if (!mMoveTouch.active && inLeftZone) {
-        mMoveTouch = {
-            .id = id,
-            .start = position,
-            .current = position,
-            .active = true,
-        };
-    } else if (!mCameraTouch.active && position.x > width * kRightZoneStart) {
-        mCameraTouch = {
-            .id = id,
-            .start = position,
-            .current = position,
-            .active = true,
-        };
-    }
+    // Touching empty screen space no longer moves Link or the camera: that is done with the
+    // fixed left and right sticks (see start_stick_touch).
 }
 
 void TouchControls::handle_touch_motion(Rml::Event& event) noexcept {
@@ -1321,10 +1443,7 @@ void TouchControls::handle_touch_motion(Rml::Event& event) noexcept {
         mMoveTouch.current = position;
     }
     if (mCameraTouch.active && mCameraTouch.id == id) {
-        const auto delta = position - mCameraTouch.current;
         mCameraTouch.current = position;
-        const float scale = touch_dp_scale();
-        touch_camera::add_delta(delta.x / scale, delta.y / scale);
     }
 }
 
@@ -1334,6 +1453,9 @@ void TouchControls::handle_touch_up(Rml::Event& event) noexcept {
     }
     const auto id = touch_event_id(event);
     if (release_control_touch(id, false)) {
+        return;
+    }
+    if (release_menu_button_touch(id, false)) {
         return;
     }
     if (handle_menu_event(event, menu_pointer::Phase::Release)) {
@@ -1353,6 +1475,9 @@ void TouchControls::handle_touch_cancel(Rml::Event& event) noexcept {
     }
     const auto id = touch_event_id(event);
     if (release_control_touch(id, true)) {
+        return;
+    }
+    if (release_menu_button_touch(id, true)) {
         return;
     }
     if (handle_menu_event(event, menu_pointer::Phase::Cancel)) {

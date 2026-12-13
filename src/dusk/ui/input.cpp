@@ -692,6 +692,19 @@ bool handle_touch_menu_tap(Rml::Context& context, const SDL_Event& event) noexce
     }
 }
 
+}  // namespace
+
+void open_menu() noexcept {
+    auto* context = aurora::rmlui::get_context();
+    if (context == nullptr) {
+        return;
+    }
+    dispatch_menu_key(*context);
+    sync_input_block();
+}
+
+namespace {
+
 void begin_gamepad_key(GamepadRepeatState& repeat, Rml::Input::KeyIdentifier key) noexcept {
     if (repeat.held) {
         return;

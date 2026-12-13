@@ -82,7 +82,7 @@ struct ControlLayout {
     bool operator==(const ControlLayout&) const = default;
 };
 
-constexpr std::array<std::string_view, 9> kControlLayoutIds = {
+constexpr std::array<std::string_view, 12> kControlLayoutIds = {
     "actionBar",
     "buttonA",
     "buttonB",
@@ -92,6 +92,9 @@ constexpr std::array<std::string_view, 9> kControlLayoutIds = {
     "skip",
     "triggerL",
     "triggerR",
+    "menuButton",
+    "stickLeft",
+    "stickRight",
 };
 
 constexpr bool is_control_layout_id(std::string_view id) noexcept {

@@ -12,7 +12,7 @@
 
 namespace dusk::ui {
 
-constexpr size_t kTouchLayoutControlCount = 9;
+constexpr size_t kTouchLayoutControlCount = 12;
 
 struct TouchLayoutControlInfo {
     std::string_view layoutId;

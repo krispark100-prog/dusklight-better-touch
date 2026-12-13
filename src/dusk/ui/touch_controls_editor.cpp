@@ -24,6 +24,7 @@ constexpr float kMinTriggerHeightDp = 32.f;
 constexpr float kMinActionBarWidthDp = 112.f;
 constexpr float kMinActionBarHeightDp = 36.f;
 constexpr float kMinScale = 0.25f;
+constexpr float kMinStickDp = 80.f;
 
 struct HandleBinding {
     const char* id = nullptr;
@@ -90,6 +91,14 @@ bool is_vertical_edge(TouchControlsEditor::EditHandle handle) noexcept {
 
 bool control_valid(size_t index) noexcept {
     return index < touch_layout_controls().size();
+}
+
+bool is_stick_control(size_t index) noexcept {
+    if (index >= touch_layout_controls().size()) {
+        return false;
+    }
+    const auto id = touch_layout_controls()[index].layoutId;
+    return id == "stickLeft" || id == "stickRight";
 }
 
 float squared_distance(Rml::Vector2f a, Rml::Vector2f b) noexcept {
@@ -449,8 +458,17 @@ bool TouchControlsEditor::continue_edit(Rml::Vector2f positionPx) noexcept {
         props.scale = std::max(rect.w / std::max(mPointerEdit.startProps.w, 1.f), kMinScale);
     } else if (is_horizontal_edge(mPointerEdit.handle)) {
         props.w = rect.w / std::max(props.scale, kMinScale);
+        if (is_stick_control(mPointerEdit.index)) {
+            // Los sticks siempre son circulares.
+            props.h = props.w;
+            rect.h = rect.w;
+        }
     } else if (is_vertical_edge(mPointerEdit.handle)) {
         props.h = rect.h / std::max(props.scale, kMinScale);
+        if (is_stick_control(mPointerEdit.index)) {
+            props.w = props.h;
+            rect.w = rect.h;
+        }
     }
     store_props(mPointerEdit.index, rect, props);
     return true;
@@ -566,6 +584,9 @@ Rml::Vector2f TouchControlsEditor::min_visual_size(size_t index) const noexcept 
     }
 
     const auto id = touch_layout_controls()[index].layoutId;
+    if (id == "stickLeft" || id == "stickRight") {
+        return {kMinStickDp, kMinStickDp};
+    }
     if (id == "actionBar") {
         return {kMinActionBarWidthDp, kMinActionBarHeightDp};
     }

@@ -143,6 +143,48 @@ constexpr std::array<TouchLayoutControlInfo, kTouchLayoutControlCount> kLayoutCo
         .control = Control::A,
         .hasControl = true,
     },
+    {
+        // Settings / Dusklight menu shortcut (same as F1 or the 3-finger tap).
+        .layoutId = "menuButton",
+        .elementId = "menu-button",
+        .props =
+            {
+                .x = 110.f,
+                .y = 18.f,
+                .w = 46.f,
+                .h = 46.f,
+                .scale = 1.f,
+                .anchor = ControlAnchor::TopLeft,
+            },
+    },
+    {
+        // Fixed left stick: moves Link.
+        .layoutId = "stickLeft",
+        .elementId = "stick-left",
+        .props =
+            {
+                .x = 24.f,
+                .y = 56.f,
+                .w = 140.f,
+                .h = 140.f,
+                .scale = 1.f,
+                .anchor = ControlAnchor::BottomLeft,
+            },
+    },
+    {
+        // Fixed right stick: moves the camera.
+        .layoutId = "stickRight",
+        .elementId = "stick-right",
+        .props =
+            {
+                .x = 250.f,
+                .y = 56.f,
+                .w = 140.f,
+                .h = 140.f,
+                .scale = 1.f,
+                .anchor = ControlAnchor::BottomRight,
+            },
+    },
 }};
 
 constexpr std::string_view kTouchControlsRmlFragment = R"RML(
@@ -165,6 +207,10 @@ constexpr std::string_view kTouchControlsRmlFragment = R"RML(
     <button id="button-x" class="control face x"><img id="button-x-icon" class="item-icon" /><oil-meter id="button-x-oil" class="oil-meter"><oil-fill id="button-x-oil-fill" /></oil-meter><count id="button-x-count" class="item-count"></count><span>X</span></button>
     <button id="button-b" class="control face b"><img id="button-b-icon" class="item-icon" /><span>B</span></button>
     <button id="button-a" class="control face a"><span>A</span></button>
+
+    <button id="menu-button" class="control menu-button"><icon><glyph>&#xe8b8;</glyph></icon></button>
+    <touch-stick id="stick-left" class="control stick stick-left"><stick-ring /><stick-knob id="stick-left-knob" /></touch-stick>
+    <touch-stick id="stick-right" class="control stick stick-right"><stick-ring /><stick-knob id="stick-right-knob" /></touch-stick>
 )RML";
 
 }  // namespace

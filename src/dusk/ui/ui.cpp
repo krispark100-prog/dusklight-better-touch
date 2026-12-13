@@ -288,6 +288,16 @@ void handle_event(const SDL_Event& event) noexcept {
     if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
         sConsoleShortcutHeld = false;
     }
+    // Android Back button: toggles the Dusklight menu / settings, in game and in menus.
+    if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_AC_BACK) {
+        if (!event.key.repeat) {
+            input::open_menu();
+        }
+        return;
+    }
+    if (event.type == SDL_EVENT_KEY_UP && event.key.key == SDLK_AC_BACK) {
+        return;
+    }
     if (event.type == SDL_EVENT_KEY_UP && event.key.key == SDLK_SLASH && sConsoleShortcutHeld) {
         sConsoleShortcutHeld = false;
         return;

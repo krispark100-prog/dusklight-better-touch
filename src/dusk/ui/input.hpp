@@ -10,6 +10,8 @@ void handle_event(const SDL_Event& event) noexcept;
 void update_input() noexcept;
 void reset_input_state() noexcept;
 void sync_input_block() noexcept;
+// Toggles the Dusklight menu / settings (same as F1 or the 3-finger tap).
+void open_menu() noexcept;
 void release_input_block() noexcept;
 
 }  // namespace dusk::ui
