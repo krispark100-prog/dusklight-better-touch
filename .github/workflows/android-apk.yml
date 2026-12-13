@@ -1,26 +1,22 @@
-name: Android APK
+name: Build Android APK
 
-# Compila Dusklight para Android (arm64-v8a) y genera un APK firmado e instalable.
-# Ejecútalo a mano desde la pestaña "Actions" > "Android APK" > "Run workflow",
-# o súbele un tag (por ejemplo v2.0.3) para que además cree un Release con el APK.
-
+# Ejecución manual: Actions -> "Build Android APK" -> Run workflow.
 on:
   workflow_dispatch:
-  push:
-    tags:
-      - 'v*'
-
-permissions:
-  contents: write # necesario solo para adjuntar el APK a un Release
+    inputs:
+      optimize_o3:
+        description: "EXPERIMENTAL: compilar con -O3 sin símbolos de depuración (prueba A/B de rendimiento)"
+        type: boolean
+        default: false
 
 env:
-  ANDROID_NDK_VERSION: "29.0.14206865"
   SCCACHE_GHA_ENABLED: "true"
   RUSTC_WRAPPER: "sccache"
+  ANDROID_NDK_VERSION: "29.0.14206865"
 
 jobs:
   build-android:
-    name: Build APK (arm64-v8a)
+    name: Build Android arm64-v8a
     runs-on: ubuntu-latest
     timeout-minutes: 120
 
@@ -30,30 +26,24 @@ jobs:
           fetch-depth: 0
           submodules: recursive
 
-      # Si subiste el proyecto desde el .zip (sin historial git), los submódulos
-      # quedan vacíos. En ese caso se clonan a mano.
-      - name: Asegurar submódulos (aurora / borealis)
+      # Si el fork se subió sin los enlaces a submódulos (carpetas vacías), los clona a mano.
+      - name: Ensure submodules are present
         run: |
-          clone_if_empty() {
-            local path="$1" url="$2"
-            if [ -z "$(ls -A "$path" 2>/dev/null)" ]; then
-              echo "::warning::$path está vacío, clonando $url"
-              rm -rf "$path"
-              git clone --depth 1 --recursive "$url" "$path"
+          fetch() { # <ruta> <url>
+            if [ -z "$(ls -A "$1" 2>/dev/null)" ]; then
+              echo "Submodule $1 is empty, cloning $2"
+              rm -rf "$1"
+              git clone --recursive --depth 1 "$2" "$1"
             fi
           }
-          clone_if_empty extern/aurora   https://github.com/encounter/aurora.git
-          clone_if_empty extern/borealis https://github.com/encounter/borealis.git
+          fetch extern/aurora https://github.com/encounter/aurora.git
+          fetch extern/borealis https://github.com/encounter/borealis.git
+          fetch mods/randomizer https://github.com/TwilitRealm/dusklight-randomizer.git
+          fetch mods/cosmetics https://github.com/TwilitRealm/dusklight-cosmetics
+          git -C extern/aurora submodule update --init --recursive || true
+          git -C extern/borealis submodule update --init --recursive || true
 
-      - name: Calcular versión
-        run: |
-          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
-            echo "APP_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
-          else
-            echo "APP_VERSION=$(date +%Y%m%d)-${GITHUB_SHA::7}" >> "$GITHUB_ENV"
-          fi
-
-      - name: Instalar dependencias
+      - name: Install dependencies
         run: |
           sudo apt-get update
           sudo apt-get -y install ninja-build
@@ -69,10 +59,10 @@ jobs:
         with:
           packages: platform-tools
 
-      - name: Instalar paquetes del SDK/NDK
+      - name: Install Android SDK packages
         run: sdkmanager "platforms;android-36" "build-tools;36.1.0" "ndk;${ANDROID_NDK_VERSION}"
 
-      - name: Instalar target de Rust para Android
+      - name: Install Rust Android target
         run: |
           rustup toolchain install stable
           rustup target add aarch64-linux-android
@@ -80,72 +70,55 @@ jobs:
       - name: Setup sccache
         uses: mozilla-actions/sccache-action@v0.0.10
 
-      # Desactiva los módulos de C++ ("import std"): CMake intentaba compilar el módulo
-      # std con las cabeceras de GCC del runner y fallaba al construir los mods.
-      - name: Configurar CMake
+      - name: Configure CMake
         run: |
-          cmake --preset x-android-ci-arm64 \
-            -DCMAKE_CXX_SCAN_FOR_MODULES=OFF \
-            -DCMAKE_CXX_MODULE_STD=OFF
+          ARGS=()
+          if [ "${{ inputs.optimize_o3 }}" = "true" ]; then
+            ARGS+=("-DCMAKE_C_FLAGS_RELWITHDEBINFO=-O3 -DNDEBUG -g0")
+            ARGS+=("-DCMAKE_CXX_FLAGS_RELWITHDEBINFO=-O3 -DNDEBUG -g0")
+          fi
+          cmake --preset x-android-ci-arm64 "${ARGS[@]}"
 
-      - name: Compilar librería nativa
+      - name: Build native library
         run: cmake --build --preset x-android-ci-arm64 --target dusklight
 
-      - name: Compilar mods incluidos
+      - name: Build bundled mods
         run: cmake --build --preset x-android-ci-arm64 --target dusklight_mods
 
-      - name: Compilar APK (release, sin firmar)
+      - name: Build APK
         working-directory: platforms/android
         run: ./gradlew :app:assembleRelease --rerun-tasks
 
-      # Un APK "unsigned" no se puede instalar. Se firma con tu keystore si defines
-      # los secrets; si no, se genera una clave temporal (sirve para instalar y probar,
-      # pero no para actualizar encima de una versión firmada con otra clave).
-      #
-      # Secrets opcionales: ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD,
-      #                     ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD
-      - name: Firmar APK
-        env:
-          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+      # El APK "release-unsigned" no se puede instalar: hay que firmarlo.
+      # La clave se guarda en caché para que las siguientes compilaciones se puedan
+      # instalar ENCIMA de la anterior sin desinstalar (mientras la caché exista).
+      - name: Restore signing key
+        id: keycache
+        uses: actions/cache@v4
+        with:
+          path: dusk-signing.jks
+          key: dusk-signing-key-v1
+
+      - name: Create signing key (first time only)
+        if: steps.keycache.outputs.cache-hit != 'true'
         run: |
-          set -euo pipefail
-          APKSIGNER="$ANDROID_HOME/build-tools/36.1.0/apksigner"
-          UNSIGNED=$(ls platforms/android/app/build/outputs/apk/release/app-arm64-v8a-release-unsigned.apk)
-          mkdir -p upload/sdk
+          keytool -genkeypair -v -keystore dusk-signing.jks -storepass android -keypass android \
+            -alias dusk -keyalg RSA -keysize 2048 -validity 36500 \
+            -dname "CN=Dusklight Fork, O=Fork, C=US"
 
-          if [ -n "${KS_B64:-}" ]; then
-            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
-            KS="$RUNNER_TEMP/release.jks"
-            ALIAS="$KS_ALIAS"; SPASS="$KS_PASS"; KPASS="${KEY_PASS:-$KS_PASS}"
-          else
-            echo "::warning::Sin keystore en secrets: se usa una clave temporal."
-            KS="$RUNNER_TEMP/temp.jks"
-            ALIAS=dusklight; SPASS=android; KPASS=android
-            keytool -genkeypair -keystore "$KS" -alias "$ALIAS" \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -storepass "$SPASS" -keypass "$KPASS" \
-              -dname "CN=Dusklight CI, O=Dusklight, C=US"
-          fi
+      - name: Align and sign APK
+        run: |
+          BT="$ANDROID_HOME/build-tools/36.1.0"
+          mkdir -p upload
+          "$BT/zipalign" -p -f 4 \
+            platforms/android/app/build/outputs/apk/release/app-arm64-v8a-release-unsigned.apk \
+            aligned.apk
+          "$BT/apksigner" sign --ks dusk-signing.jks --ks-pass pass:android --key-pass pass:android \
+            --ks-key-alias dusk --out upload/dusklight-fork-arm64-signed.apk aligned.apk
+          "$BT/apksigner" verify upload/dusklight-fork-arm64-signed.apk
 
-          OUT="upload/dusklight-${APP_VERSION}-android-arm64.apk"
-          "$APKSIGNER" sign --ks "$KS" --ks-key-alias "$ALIAS" \
-            --ks-pass "pass:$SPASS" --key-pass "pass:$KPASS" \
-            --out "$OUT" "$UNSIGNED"
-          "$APKSIGNER" verify --verbose "$OUT"
-
-          cp build/*/stub-android-*.so upload/sdk/ || true
-
-      - name: Subir artefactos
+      - name: Upload APK
         uses: actions/upload-artifact@v7
         with:
-          name: dusklight-${{ env.APP_VERSION }}-android-arm64
-          path: upload/
-
-      - name: Adjuntar APK al Release (solo tags)
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: upload/dusklight-*-android-arm64.apk
+          name: dusklight-android-arm64-signed
+          path: upload/dusklight-fork-arm64-signed.apk
