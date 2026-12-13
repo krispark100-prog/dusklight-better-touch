@@ -86,9 +86,47 @@ jobs:
       - name: Build bundled mods
         run: cmake --build --preset x-android-ci-arm64 --target dusklight_mods
 
+      # Guarda las dependencias de Gradle para no volver a descargarlas en cada ejecución.
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('platforms/android/**/*.gradle*', 'platforms/android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: gradle-${{ runner.os }}-
+
+      # Maven Central limita ("429 Too Many Requests") las IP compartidas de GitHub.
+      # Se reintenta con espera, y el 2.º intento usa el espejo de Google en lugar de Maven Central.
       - name: Build APK
         working-directory: platforms/android
-        run: ./gradlew :app:assembleRelease --rerun-tasks
+        run: |
+          cat > "$RUNNER_TEMP/mirror.gradle" <<'GRADLE'
+          def swap = { repos ->
+            repos.configureEach { r ->
+              if (r instanceof MavenArtifactRepository &&
+                  r.url.toString().startsWith('https://repo.maven.apache.org/maven2')) {
+                r.url = uri('https://maven-central.storage-download.googleapis.com/maven2/')
+              }
+            }
+          }
+          gradle.beforeSettings { s ->
+            swap(s.pluginManagement.repositories)
+            swap(s.dependencyResolutionManagement.repositories)
+          }
+          gradle.allprojects { p ->
+            swap(p.buildscript.repositories)
+            swap(p.repositories)
+          }
+          GRADLE
+          for attempt in 1 2 3 4; do
+            EXTRA=()
+            if [ "$attempt" = "2" ]; then EXTRA=(-I "$RUNNER_TEMP/mirror.gradle"); fi
+            echo "=== Intento $attempt ==="
+            if ./gradlew :app:assembleRelease --rerun-tasks "${EXTRA[@]}"; then exit 0; fi
+            sleep $((attempt * 60))
+          done
+          exit 1
 
       # El APK "release-unsigned" no se puede instalar: hay que firmarlo.
       # La clave se guarda en caché para que las siguientes compilaciones se puedan
