@@ -826,10 +826,13 @@ void TouchControls::sync_virtual_input() noexcept {
         }
     }
 
-    // While aiming (bow, slingshot, hawkeye...) the right stick drives the C-stick directly.
-    // Outside of aiming it rotates the free camera (see sync_sticks).
+    // While aiming (bow, slingshot, hawkeye...) or during events/dialogs ("look around with the
+    // C-stick") the right stick drives the C-stick directly. Otherwise it rotates the free
+    // camera (see sync_sticks).
     const auto rightGeometry = stick_geometry(mStickRightLayout);
-    if (mCameraTouch.active && rightGeometry.valid && dCamera_c::isAimActive()) {
+    if (mCameraTouch.active && rightGeometry.valid &&
+        (dCamera_c::isAimActive() || game_controls_suppressed()))
+    {
         const auto delta =
             clamped_stick_delta(mCameraTouch.start, mCameraTouch.current, rightGeometry.travel);
         status.substickX = stick_value(delta.x / rightGeometry.travel);
@@ -988,14 +991,12 @@ void TouchControls::sync_visual_state() noexcept {
     if (mMenuButton != nullptr) {
         mMenuButton->SetPseudoClass("hidden", false);
     }
+    // The sticks are never hidden by cutscenes/dialogs: the game asks for them there
+    // (look around, choose an answer, inspect an item...).
     for (auto* stick : {mStickLeft, mStickRight}) {
         if (stick != nullptr) {
-            stick->SetPseudoClass("hidden", hideGameplayControls);
+            stick->SetPseudoClass("hidden", false);
         }
-    }
-    if (hideGameplayControls) {
-        mMoveTouch = {};
-        mCameraTouch = {};
     }
     const auto& lTrigger = mControlElements[static_cast<size_t>(Control::L)];
     const auto& rTrigger = mControlElements[static_cast<size_t>(Control::R)];
@@ -1287,7 +1288,7 @@ TouchControls::StickGeometry TouchControls::stick_geometry(const LayoutState& la
 
 void TouchControls::start_stick_touch(StickSide side, Rml::Event& event) noexcept {
     if (!visible() || mWasSuppressed || !getSettings().game.enableTouchControls ||
-        menu_pointer::active() || game_controls_suppressed())
+        menu_pointer::active())
     {
         return;
     }
@@ -1367,7 +1368,9 @@ void TouchControls::sync_sticks() noexcept {
     updateStick(1, mStickRight, mStickRightKnob, mCameraTouch, rightGeometry);
 
     // Right stick = free camera. Deflection turns into a continuous camera rotation speed.
-    if (mCameraTouch.active && rightGeometry.valid && !dCamera_c::isAimActive()) {
+    if (mCameraTouch.active && rightGeometry.valid && !dCamera_c::isAimActive() &&
+        !game_controls_suppressed())
+    {
         const auto now = clock::now();
         float dt = 0.f;
         if (mLastCameraStickTick != clock::time_point{}) {
