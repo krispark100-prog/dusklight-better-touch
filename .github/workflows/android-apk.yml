@@ -131,6 +131,21 @@ jobs:
       # El APK "release-unsigned" no se puede instalar: hay que firmarlo.
       # La clave se guarda en caché para que las siguientes compilaciones se puedan
       # instalar ENCIMA de la anterior sin desinstalar (mientras la caché exista).
+      # El APK oficial incluye assets/initial_pipeline_cache.db: la lista de pipelines de shaders
+      # que el juego precompila al abrir. Sin ella, los shaders se compilan al entrar a cada zona
+      # nueva (tirones). Gradle no la incluye, así que se inyecta en el APK aquí.
+      - name: Inject bundled pipeline cache
+        run: |
+          APK=platforms/android/app/build/outputs/apk/release/app-arm64-v8a-release-unsigned.apk
+          if [ -f platforms/android/initial_pipeline_cache.db ]; then
+            mkdir -p inject/assets
+            cp platforms/android/initial_pipeline_cache.db inject/assets/initial_pipeline_cache.db
+            (cd inject && zip -u "$GITHUB_WORKSPACE/$APK" assets/initial_pipeline_cache.db)
+            unzip -l "$GITHUB_WORKSPACE/$APK" | grep initial_pipeline_cache
+          else
+            echo "::warning::Falta platforms/android/initial_pipeline_cache.db: los shaders se compilarán durante el juego"
+          fi
+
       - name: Restore signing key
         id: keycache
         uses: actions/cache@v4
